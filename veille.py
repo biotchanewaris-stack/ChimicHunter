@@ -2,10 +2,13 @@
 import html, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
+# (nom du filtre, recherche Adzuna, mots obligatoires dans le titre)
 RECHERCHES = [
-    "ingénieur formulation", "ingénieur qualité", "ingénieur chimie", "ingénieur chimiste",
-    "ingénieur environnement", "ingénieur procédés", "ingénieur HSE", "ingénieur QHSE",
-    "ingénieur déchets", "ingénieur traitement eau",
+    ("Qualité", "ingénieur qualité", [r"ingenieur", r"qualite"]),
+    ("Formulation cosmétique", "ingénieur formulation cosmétique", [r"formul"]),
+    ("Formulation peinture", "ingénieur formulation peinture", [r"formul"]),
+    ("Chimiste", "ingénieur chimiste", [r"ingenieur", r"chimi"]),
+    ("Affaires réglementaires", "chargé d'affaires réglementaires", [r"charge", r"reglement"]),
 ]
 PAGES = 2  # 50 offres par page
 
@@ -24,7 +27,7 @@ def chercher(mots, page):
 def collecter():
     limite = datetime.now(timezone.utc) - timedelta(days=7)
     offres, echecs = {}, 0
-    for mots in RECHERCHES:
+    for cat, mots, requis in RECHERCHES:
         for page in range(1, PAGES + 1):
             try:
                 resultats = chercher(mots, page)
@@ -37,12 +40,12 @@ def collecter():
             for o in resultats:
                 titre = re.sub(r"<[^>]+>", "", o.get("title", ""))
                 date = datetime.fromisoformat(o["created"].replace("Z", "+00:00"))
-                if date < limite or "ingenieur" not in norme(titre):
+                if date < limite or not all(re.search(m, norme(titre)) for m in requis):
                     continue
                 ent = o.get("company", {}).get("display_name", "Entreprise non précisée")
                 lieu = o.get("location", {}).get("display_name", "")
                 offres[(norme(titre), norme(ent), norme(lieu))] = {
-                    "titre": titre, "ent": ent, "lieu": lieu, "date": date, "url": o["redirect_url"]}
+                    "cat": cat, "titre": titre, "ent": ent, "lieu": lieu, "date": date, "url": o["redirect_url"]}
             time.sleep(3)  # reste sous la limite d'appels par minute
             if len(resultats) < 50:
                 break
@@ -70,7 +73,7 @@ article h2{font-size:1.05rem;margin:0}
 a{color:var(--accent)}
 </style>
 <h1>ChimicHunter</h1>
-<p>Ingénieurs chimie et environnement. Mise à jour le __DATE__. <a href="https://www.adzuna.fr">Jobs by Adzuna</a></p>
+<p>Qualité, formulation, chimie et affaires réglementaires. Mise à jour le __DATE__. <a href="https://www.adzuna.fr">Jobs by Adzuna</a></p>
 <div class="outils"><input id="q" type="search" placeholder="Métier, entreprise, ville" aria-label="Rechercher">
 <div class="filtres" id="f">__BOUTONS__<select id="v" aria-label="Ville"><option value="">Toutes les villes</option>__VILLES__</select></div></div>
 <p id="n" aria-live="polite"></p>
@@ -87,16 +90,6 @@ f.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));fi
 q.oninput=v.onchange=filtrer;filtrer();
 </script></html>"""
 
-CATEGORIES = {"Formulation": ["formulation"], "Qualité et HSE": ["qualite", "hse", "qse"],
-    "Environnement": ["environnement", "dechet", "eau"], "Procédés": ["procede"]}
-
-def categorie(titre):
-    t = norme(titre)
-    for nom, mots in CATEGORIES.items():
-        if any(re.search(rf"\b{m}", t) for m in mots):
-            return nom
-    return "Chimie et autres"
-
 def page_html(offres):
     e = html.escape
     maintenant = datetime.now(timezone.utc)
@@ -106,11 +99,11 @@ def page_html(offres):
         villes.add(ville)
         nouveau = '<span class="new">Nouveau · </span>' if maintenant - o["date"] < timedelta(days=1) else ""
         cartes.append(
-            f'<article data-cat="{e(categorie(o["titre"]))}" data-ville="{e(ville)}"><h2>{e(o["titre"])}</h2>'
+            f'<article data-cat="{e(o["cat"])}" data-ville="{e(ville)}"><h2>{e(o["titre"])}</h2>'
             f'<p>{e(o["ent"])}<br>{e(o["lieu"])}</p><p>{nouveau}Publiée le {o["date"]:%d/%m}</p>'
             f'<a class="voir" href="{e(o["url"])}" target="_blank" rel="noopener">Voir l’offre</a></article>')
     boutons = '<button value="" aria-pressed="true">Tout</button>' + "".join(
-        f'<button value="{e(c)}" aria-pressed="false">{e(c)}</button>' for c in [*CATEGORIES, "Chimie et autres"])
+        f'<button value="{e(c)}" aria-pressed="false">{e(c)}</button>' for c in [r[0] for r in RECHERCHES])
     options = "".join(f"<option>{e(v)}</option>" for v in sorted(villes) if v)
     return (MODELE.replace("__DATE__", f"{maintenant:%d/%m/%Y}").replace("__BOUTONS__", boutons)
             .replace("__VILLES__", options).replace("__CARTES__", "".join(cartes)))
